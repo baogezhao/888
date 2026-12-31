@@ -1,11 +1,6 @@
 name: Send Article Notification
 
 on:
-  workflow_run:
-    workflows:
-      - Build and Deploy to GitHub Pages
-    types:
-      - completed
   workflow_dispatch:
     inputs:
       title:
@@ -26,13 +21,11 @@ permissions:
 
 jobs:
   send:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 2
 
       - name: Setup Node.js
@@ -42,12 +35,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Send automatic article notification
-        if: github.event_name == 'workflow_run'
-        env:
-          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-        run: node scripts/send-push.js --mode automatic --before "${{ github.event.workflow_run.head_sha }}^" --after "${{ github.event.workflow_run.head_sha }}"
 
       - name: Send manual notification
         if: github.event_name == 'workflow_dispatch'

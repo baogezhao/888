@@ -8,7 +8,10 @@
     .notification-entry{width:100%;margin-top:10px;background:#7c3aed}
     .tool-entry{width:100%;margin-top:10px;background:#0f766e}
     .editor{height:60vh;max-height:720px;overflow-y:auto;overscroll-behavior:contain}
+    .editor-source{font-family:Consolas,'Courier New',monospace;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2}
+    .editor-switch{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}
     @media(max-width:720px){.editor{height:55vh;max-height:600px}}
+    @media(max-width:720px){.editor-source{height:55vh;max-height:600px}}
     #notificationStatus{min-height:24px;margin-top:12px;color:#475569;white-space:pre-wrap}
     .zucai-dialog{width:min(820px,calc(100% - 32px))}.zucai-table-wrap{max-height:65vh;overflow:auto;border:1px solid #cbd5e1;border-radius:7px}.zucai-table{width:100%;border-collapse:collapse;background:#fff}.zucai-table th,.zucai-table td{padding:8px 10px;border:1px solid #cbd5e1;text-align:center;font-family:SimSun,'宋体',serif;font-size:14px}.zucai-table th{position:sticky;top:0;background:#2563eb;color:#fff}.zucai-table td:nth-child(1){background:#bfdbfe}
   </style>
@@ -20,18 +23,29 @@
     <section>
       <label><span>标题</span><input id="title" placeholder="文章标题"></label>
       <label><span>作者</span><input id="author" value="宝哥"></label>
-      <label><span>日期</span><input id="date" type="datetime-local"></label>
+      <label><span>发布方式</span><select id="mode">
+        <option value="now">立即发布</option><option value="scheduled">定时发布</option><option value="draft">暂停发布（保留草稿）</option>
+      </select></label>
+      <div id="scheduleOptions" hidden>
+        <label>时区 <select id="zone"><option value="America/Toronto">多伦多</option><option value="Asia/Shanghai">北京</option></select></label>
+        <small>推送后约每 5 分钟检查一次，可能延迟。公开仓库中的原文和图片可提前查看。</small>
+      </div>
+      <label><span id="dateLabel">日期（北京时间）</span><input id="date" type="datetime-local"></label>
       <label><span>来源</span><input id="source" value="原创"></label>
       <label><span>摘要 <small>可留空，由构建脚本自动截取</small></span><input id="summary"></label>
       <label><span>封面图片路径 <small>用于列表和分享，不额外插入正文；留空时使用正文第一张图片</small></span><input id="thumbnail" placeholder="./images/example.jpg"></label>
-      <label><span>正文 <small>编辑时直接显示最终效果</small></span></label>
-      <div class="toolbar">
+      <label><span>正文 <small>可切换到 HTML 代码模式，直接修改图片地址</small></span></label>
+      <div class="editor-switch"><small id="editorModeHint">所见即所得编辑</small><button id="toggleCode" class="secondary" type="button" aria-pressed="false">切换到代码模式</button></div>
+      <div id="formatToolbar" class="toolbar">
         <button data-cmd="formatBlock" data-value="h2">标题</button><button data-cmd="bold"><b>粗体</b></button><button data-cmd="italic"><i>斜体</i></button>
         <select id="fontSize" aria-label="文字字号"><option value="">字号</option><option value="2">小号</option><option value="3">正常</option><option value="4">大号</option><option value="5">特大</option><option value="6">超大</option></select>
         <label class="toolbar-color" title="文字颜色">颜色 <input id="fontColor" type="color" value="#292524" aria-label="文字颜色"></label>
-        <button data-cmd="insertUnorderedList">列表</button><button id="addLink">链接</button><button id="insertImage">插入图片</button><button data-cmd="removeFormat">清除格式</button>
+        <label class="toolbar-color" title="选中文字后设置底纹颜色">底纹 <input id="highlightColor" type="color" value="#fff59d" aria-label="文字底纹颜色"></label>
+        <button data-cmd="hiliteColor" data-value="transparent">清除底纹</button>
+        <button data-cmd="insertUnorderedList" title="项目符号列表">• 无序列表</button><button data-cmd="insertOrderedList" title="数字编号列表">1. 有序列表</button><button id="addLink">链接</button><button id="insertImage">插入图片</button><button data-cmd="removeFormat">清除格式</button>
       </div>
       <div id="body" class="editor" contenteditable="true"></div>
+      <textarea id="bodySource" class="editor editor-source" aria-label="正文 HTML 源码" spellcheck="false" hidden></textarea>
       <input id="imageFile" type="file" accept="image/*" hidden>
       <div class="actions">
         <button id="preview" class="secondary">预览文章</button><button id="save">保存草稿</button><button id="publish" class="success">保存、Commit 并 Push</button><button id="delete" class="danger">删除并 Push</button>
@@ -80,16 +94,51 @@
     </div>
   </dialog>
   <script>
-    const $=id=>document.getElementById(id);let currentFilename='',savedEditorRange=null,zucaiMatches=[];
+    const $=id=>document.getElementById(id);let currentFilename='',savedEditorRange=null,zucaiMatches=[],isCodeMode=false;
     function formatOdds(odds){if(!odds)return '';const values=[odds.home,odds.draw,odds.away];return values.every(value=>Number.isFinite(Number(value))&&Number(value)>1)?values.map(value=>Number(value).toFixed(2)).join(' '):''}
     function status(message,error=false){$('status').textContent=message;$('status').style.color=error?'#b91c1c':'#475569'}
     async function api(url,options){const response=await fetch(url,options);const result=await response.json();if(!response.ok)throw new Error(result.error||'操作失败');return result}
     function beijingDateTime(value=new Date()){return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(value)).replace(' ','T')}
-    function resetEditor(){currentFilename='';savedEditorRange=null;['title','summary','thumbnail'].forEach(id=>$(id).value='');$('body').innerHTML='';$('author').value='宝哥';$('source').value='原创';$('date').value=beijingDateTime();status('新文章')}
-    async function loadPosts(){const posts=await api('/api/posts');$('posts').innerHTML='';posts.forEach(post=>{const li=document.createElement('li'),button=document.createElement('button'),name=document.createElement('span'),views=document.createElement('span');name.className='post-name';name.textContent=post.title||post.filename;views.className='post-views';views.textContent=post.views===null?'阅读量 —':'阅读 '+post.views;button.append(name,views);button.onclick=()=>loadPost(post.filename);li.appendChild(button);$('posts').appendChild(li)})}
-    async function loadPost(filename){try{const post=await api('/api/post?filename='+encodeURIComponent(filename));currentFilename=filename;savedEditorRange=null;['title','author','source','summary','thumbnail'].forEach(id=>$(id).value=post[id]||'');$('body').innerHTML=post.bodyHtml||'';$('date').value=post.date?beijingDateTime(post.date):'';status('正在编辑：'+filename)}catch(error){status(error.message,true)}}
-    function articleData(){const payload={originalFilename:currentFilename,body:$('body').innerHTML};['title','author','date','source','summary','thumbnail'].forEach(id=>payload[id]=$(id).value);return payload}
-    async function savePost(){const result=await api('/api/post',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(articleData())});currentFilename=result.filename;await loadPosts();return result}
+
+    function localMinute(date,zone){
+      return new Intl.DateTimeFormat('sv-SE',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(date)).replace(' ','T')
+    }
+    function scheduledISO(value,zone){
+      const base=Date.parse(value+'Z');
+      // 回拨时取第一次出现的时间
+      for(const offset of zone==='Asia/Shanghai'?[8]:[-4,-5]){
+        const date=new Date(base-offset*3600000);
+        if(Number.isFinite(base)&&localMinute(date,zone)===value)return date.toISOString()
+      }
+      throw new Error('请填写有效时间，避开夏令时跳过的时段。')
+    }
+    function showMode(mode){
+      $('mode').value=mode;
+      $('scheduleOptions').hidden=mode!=='scheduled';
+      $('dateLabel').textContent=mode==='scheduled'?'定时发布时间':'日期（北京时间）';
+      $('publish').textContent=mode==='scheduled'?'保存并推送定时计划':mode==='draft'?'暂停发布并推送':'立即发布并推送'
+    }
+    $('mode').onchange=()=>{
+      const mode=$('mode').value;
+      showMode(mode);
+      $('date').value=mode==='scheduled'?localMinute(Date.now()+3600000,$('zone').value):beijingDateTime()
+    };
+    function resetEditor(){showMode('now');currentFilename='';savedEditorRange=null;['title','summary','thumbnail'].forEach(id=>$(id).value='');$('body').innerHTML='';$('bodySource').value='';$('author').value='宝哥';$('source').value='原创';$('date').value=beijingDateTime();status('新文章')}
+    async function loadPosts(){const posts=await api('/api/posts');$('posts').innerHTML='';posts.forEach(post=>{const li=document.createElement('li'),button=document.createElement('button'),name=document.createElement('span'),views=document.createElement('span');name.className='post-name';name.textContent=post.title||post.filename;views.className='post-views';views.textContent=post.views===null?'阅读量 —':'阅读 '+post.views;if(post.draft)views.textContent='已暂停';
+      else if(post.scheduled&&post.timestamp>Date.now())views.textContent='待发布 '+localMinute(post.timestamp,'America/Toronto').replace('T',' ')+' 多伦多';
+      button.append(name,views);button.onclick=()=>loadPost(post.filename);li.appendChild(button);$('posts').appendChild(li)})}
+    async function loadPost(filename){try{const post=await api('/api/post?filename='+encodeURIComponent(filename));currentFilename=filename;savedEditorRange=null;['title','author','source','summary','thumbnail'].forEach(id=>$(id).value=post[id]||'');$('body').innerHTML=post.bodyHtml||'';$('bodySource').value=$('body').innerHTML;const pending=post.scheduled&&Date.parse(post.date)>Date.now();
+      showMode(post.draft?'draft':pending?'scheduled':'now');
+      $('date').value=pending?localMinute(post.date,$('zone').value):post.date?beijingDateTime(post.date):'';status('正在编辑：'+filename)}catch(error){status(error.message,true)}}
+    function articleData(){const payload={originalFilename:currentFilename,body:isCodeMode?$('bodySource').value:$('body').innerHTML};['title','author','date','source','summary','thumbnail'].forEach(id=>payload[id]=$(id).value);return payload}
+    $('toggleCode').onclick=()=>{isCodeMode=!isCodeMode;if(isCodeMode)$('bodySource').value=$('body').innerHTML;else $('body').innerHTML=$('bodySource').value;$('body').hidden=isCodeMode;$('bodySource').hidden=!isCodeMode;$('formatToolbar').hidden=isCodeMode;$('toggleCode').setAttribute('aria-pressed',String(isCodeMode));$('toggleCode').textContent=isCodeMode?'切换到可视化模式':'切换到代码模式';$('editorModeHint').textContent=isCodeMode?'编辑 HTML 源码，可直接修改图片的 src 地址':'所见即所得编辑'};
+    function saveData(){
+      const data=articleData();
+      data.mode=$('mode').value;
+      if(data.mode==='scheduled')data.date=scheduledISO(data.date,$('zone').value);
+      return data
+    }
+    async function savePost(){const result=await api('/api/post',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(saveData())});currentFilename=result.filename;await loadPosts();return result}
     async function loadAnnouncement(){const data=await api('/api/announcement');$('announcementEnabled').checked=data.enabled;$('announcementTitle').value=data.title||'网站公告';$('announcementContent').value=data.content||''}
     async function saveAnnouncement(){return api('/api/announcement',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:$('announcementEnabled').checked,title:$('announcementTitle').value,content:$('announcementContent').value})})}
     function announcementStatus(message,error=false){$('announcementStatus').textContent=message;$('announcementStatus').style.color=error?'#b91c1c':'#475569'}
@@ -100,7 +149,7 @@
     $('editAnnouncement').onclick=async()=>{try{announcementStatus('');await loadAnnouncement();$('announcementDialog').showModal()}catch(error){status(error.message,true)}};
     $('closeAnnouncement').onclick=$('cancelAnnouncement').onclick=()=>$('announcementDialog').close();
     $('saveAnnouncement').onclick=async()=>{try{announcementStatus('正在保存……');await saveAnnouncement();announcementStatus('公告已保存到本地，尚未发布。')}catch(error){announcementStatus(error.message,true)}};
-    $('publishAnnouncement').onclick=async()=>{const message=prompt('Commit 信息','更新首页公告');if(!message)return;try{announcementStatus('正在保存并发布……');await saveAnnouncement();const result=await api('/api/publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message})});announcementStatus(result.message)}catch(error){announcementStatus(error.message,true)}};
+    $('publishAnnouncement').onclick=async()=>{const message=prompt('Commit 信息','更新首页公告');if(!message)return;try{announcementStatus('正在保存并发布……');await saveAnnouncement();const result=await api('/api/publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,announcement:true})});announcementStatus(result.message)}catch(error){announcementStatus(error.message,true)}};
     $('sendNotification').onclick=()=>{notificationStatus('');if($('title').value.trim())$('notificationTitle').value=$('title').value.trim();$('notificationDialog').showModal()};
     $('closeNotification').onclick=$('cancelNotification').onclick=()=>$('notificationDialog').close();
     $('confirmNotification').onclick=async()=>{if(!confirm('确定向所有 App 用户发送这条通知吗？'))return;try{notificationStatus('正在提交通知请求……');$('confirmNotification').disabled=true;const result=await api('/api/notification',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:$('notificationTitle').value,body:$('notificationBody').value,url:$('notificationUrl').value})});notificationStatus(result.message)}catch(error){notificationStatus(error.message,true)}finally{$('confirmNotification').disabled=false}};
@@ -146,6 +195,7 @@
     document.querySelectorAll('[data-cmd]').forEach(button=>button.onclick=()=>formatText(button.dataset.cmd,button.dataset.value||null));
     $('fontSize').onchange=event=>{if(event.target.value)formatText('fontSize',event.target.value);event.target.value=''};
     $('fontColor').onchange=event=>formatText('foreColor',event.target.value);
+    $('highlightColor').onchange=event=>formatText('hiliteColor',event.target.value);
     $('addLink').onclick=()=>{const url=prompt('链接地址','https://');if(url)document.execCommand('createLink',false,url)};
     $('save').onclick=async()=>{try{status('正在保存……');const result=await savePost();status('已保存到 posts/'+result.filename+'，尚未发布。')}catch(error){status(error.message,true)}};
     $('insertImage').onclick=()=>$('imageFile').click();
@@ -160,7 +210,7 @@
     }
     $('imageFile').onchange=async()=>{const file=$('imageFile').files[0];if(!file)return;try{status('正在压缩并保存图片……');const optimized=await optimizeImage(file);const result=await api('/api/image',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(optimized)});$('body').focus();document.execCommand('insertHTML',false,`<img src="${result.path}" alt="${file.name}" loading="lazy" decoding="async"><p><br></p>`);status('图片已压缩、保存并插入正文，尚未发布。')}catch(error){status(error.message,true)}finally{$('imageFile').value=''}};
     $('preview').onclick=()=>{const data=articleData(),win=window.open('','_blank');if(!win)return status('浏览器阻止了预览窗口，请允许弹窗。',true);win.document.write(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>预览：${data.title}</title><style>body{font-family:Arial,sans-serif;max-width:800px;margin:40px auto;padding:20px;line-height:1.7}.meta{color:#64748b;border-bottom:1px solid #ddd;padding-bottom:12px;margin-bottom:22px}img{max-width:100%;height:auto}</style></head><body><h1>${data.title||'无标题'}</h1><div class="meta">${data.author} · ${data.date} · ${data.source}</div><article>${data.body}</article></body></html>`);win.document.close()};
-    $('publish').onclick=async()=>{const message=prompt('Commit 信息',currentFilename?'更新文章':'发布文章');if(!message)return;try{status('正在保存并发布……');await savePost();const result=await api('/api/publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message})});status(result.message)}catch(error){status(error.message,true)}};
+    $('publish').onclick=async()=>{const message=prompt('Commit 信息',$('publish').textContent);if(!message)return;try{status('正在保存并发布……');const {filename}=await savePost();const result=await api('/api/publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,filename})});status($('mode').value==='now'?result.message:'已推送：'+$('mode').selectedOptions[0].textContent+' '+$('date').value+' '+($('mode').value==='scheduled'?$('zone').selectedOptions[0].textContent:''))}catch(error){status(error.message,true)}};
     $('delete').onclick=async()=>{if(!currentFilename)return status('请先选择一篇已有文章。',true);if(!confirm('确定删除这篇文章并推送到 GitHub？图片不会自动删除。'))return;const message=prompt('Commit 信息','删除文章');if(!message)return;try{status('正在删除并发布……');const result=await api('/api/post?filename='+encodeURIComponent(currentFilename),{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({message})});resetEditor();await loadPosts();status(result.message)}catch(error){status(error.message,true)}};
     resetEditor();loadPosts().catch(error=>status(error.message,true));
   </script>

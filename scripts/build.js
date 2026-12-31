@@ -93,10 +93,26 @@ function formatPublishTime(date) {
 
 // 1. 读取并解析所有文章
 const files = fs.readdirSync(postsDir).filter(f => f.endsWith('.md'));
+const now = Date.now();
+const publication = { revision: process.env.SOURCE_REVISION, nextDue: null, articles: {} };
+const manualFile = path.join(__dirname, '../notifications/manual.json');
+const digest = value => createHash('sha256').update(value).digest('hex');
+if (fs.existsSync(manualFile)) publication.manual = digest(fs.readFileSync(manualFile));
 const posts = files.map(filename => {
   const filePath = path.join(postsDir, filename);
   const fileContent = fs.readFileSync(filePath, 'utf8');
   const { data, content } = matter(fileContent);
+
+  if (data.draft) return null;
+  if (data.scheduled) {
+    const due = new Date(data.date).getTime();
+    if (!data.date || !Number.isFinite(due)) throw new Error('无效定时日期 '+filename);
+    if (due > now) {
+      publication.nextDue = Math.min(publication.nextDue ?? Infinity, due);
+      return null;
+    }
+  }
+  publication.articles['posts/'+filename] = digest(fileContent);
 
   // 纯文本处理（用于提取无标签纯文字）
   const plainText = content.replace(/<[^>]+>/g, '').replace(/[#*`~!\[\]\(\)]/g, '').trim();
@@ -124,7 +140,8 @@ const posts = files.map(filename => {
     summary,
     htmlContent
   };
-});
+}).filter(Boolean);
+fs.writeFileSync(path.join(outputDir, 'publication.json'), JSON.stringify(publication));
 
 // 按完整发布时间倒序排列，同一天发布的文章也会按具体时间排序。
 posts.sort((a, b) => b.publishedTimestamp - a.publishedTimestamp);

@@ -61,6 +61,7 @@ function articleFromFile(relativePath) {
   if (!absolutePath.startsWith(postsRoot) || !absolutePath.endsWith('.md') || !fs.existsSync(absolutePath)) return null;
   const source = fs.readFileSync(absolutePath, 'utf8');
   const { data, content } = matter(source);
+  if (data.draft || (data.scheduled && !(Date.parse(data.date) <= Date.now()))) return null;
   const slug = path.basename(relativePath, '.md');
   const body = cleanText(data.summary || content).slice(0, 100) || '宝哥彩吧有新的文章更新，点击查看。';
   const timestamp = data.date && !Number.isNaN(new Date(data.date).getTime()) ? new Date(data.date).getTime() : 0;
@@ -144,9 +145,36 @@ async function send(message) {
   console.log(`推送成功：${message.title}`);
 }
 
+function deploymentMessages(previous, current) {
+  const messages = Object.keys(current.articles)
+    .filter(file => current.articles[file] !== previous.articles[file])
+    .map(articleFromFile).filter(Boolean);
+  if (current.manual && current.manual !== previous.manual) {
+    const request = JSON.parse(fs.readFileSync('notifications/manual.json', 'utf8'));
+    messages.push(validatedManualMessage(request.title, request.body, request.url));
+  }
+  return messages;
+}
+
 async function main() {
+  const previousFile = argument('previous');
+  const previous = previousFile && JSON.parse(fs.readFileSync(previousFile,'utf8'));
+  const current = previousFile && JSON.parse(fs.readFileSync('dist/publication.json','utf8'));
+  if (previous) {
+    for (const message of deploymentMessages(previous,current)) {
+      try {
+        await waitForPage(message.url);
+        await send(message);
+      } catch (error) {
+        console.error(error.message);
+        process.exitCode = 1;
+      }
+    }
+    return;
+  }
   const mode = argument('mode') || 'automatic';
   const message = mode === 'manual' ? manualMessage() : automaticMessage();
+  if (current && message?.timestamp !== undefined && !fs.existsSync(path.join('dist', decodeURIComponent(new URL(message.url).pathname.split('/').pop())))) return;
   if (!message) {
     console.log('本次提交没有新增或更新文章，跳过推送。');
     return;
@@ -155,7 +183,8 @@ async function main() {
   await send(message);
 }
 
-main().catch(error => {
+module.exports = { deploymentMessages };
+if (require.main === module) main().catch(error => {
   console.error(error.message);
   process.exitCode = 1;
 });
