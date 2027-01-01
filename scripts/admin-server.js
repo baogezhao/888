@@ -379,7 +379,11 @@ http.createServer(async(req,res)=>{try{
   if(req.method==='GET'&&url.pathname==='/api/announcement'){const config=fs.existsSync(siteConfigFile)?JSON.parse(fs.readFileSync(siteConfigFile,'utf8')):{};return json(res,200,{enabled:config.announcement?.enabled!==false,title:config.announcement?.title||'网站公告',content:config.announcement?.content||''})}
   if(req.method==='POST'&&url.pathname==='/api/announcement'){const data=await readBody(req),config=fs.existsSync(siteConfigFile)?JSON.parse(fs.readFileSync(siteConfigFile,'utf8')):{};config.announcement={enabled:Boolean(data.enabled),title:String(data.title||'网站公告').trim()||'网站公告',content:String(data.content||'').trim()};fs.writeFileSync(siteConfigFile,JSON.stringify(config,null,2)+'\n','utf8');return json(res,200,config.announcement)}
   if(req.method==='GET'&&url.pathname==='/api/post'){const filename=path.basename(url.searchParams.get('filename')||'');if(!filename.endsWith('.md'))return json(res,400,{error:'文件名无效'});const parsed=matter(fs.readFileSync(path.join(postsDir,filename),'utf8'));const author=!parsed.data.author||parsed.data.author==='baoge'?'宝哥':parsed.data.author;return json(res,200,{...parsed.data,author,bodyHtml:marked.parse(parsed.content.trimStart())})}
-  if(req.method==='POST'&&url.pathname==='/api/post'){const data=await readBody(req);if(!String(data.title||'').trim())return json(res,400,{error:'请填写文章标题'});
+  if(req.method==='GET'&&url.pathname==='/api/scheduling')return json(res,200,{version:1});
+  if(req.method==='POST'&&url.pathname==='/api/post'){
+    const data=await readBody(req);
+    if(!['now','scheduled','draft'].includes(data.mode))return json(res,400,{error:'请刷新后台并选择发布方式'});
+    if(!String(data.title||'').trim())return json(res,400,{error:'请填写文章标题'});
     const scheduled=data.mode==='scheduled';
     const date=parseBeijingDate(data.date);
     if(scheduled && (!data.date || !data.date.endsWith('Z') || !(date.getTime()>Date.now())))
@@ -393,6 +397,12 @@ http.createServer(async(req,res)=>{try{
   if(req.method==='POST'&&url.pathname==='/api/publish'){const data=await readBody(req),message=String(data.message||'').trim();if(!message)return json(res,400,{error:'Commit 信息不能为空'});
     const filename=path.basename(data.filename||'');
     if(!data.announcement && !filename.endsWith('.md'))return json(res,400,{error:'请刷新后台后重新选择文章'});
+    if(!data.announcement){
+      const saved=matter(fs.readFileSync(path.join(postsDir,filename),'utf8')).data;
+      const mode=saved.draft?'draft':saved.scheduled?'scheduled':'now';
+      if(mode!==data.mode || (mode==='scheduled' && (saved.date!==data.date || !(Date.parse(saved.date)>Date.now()))))
+        return json(res,409,{error:'发布方式或时间已变更或过期，已停止推送。请刷新后核对。'});
+    }
     // 其他文章的本地草稿和未推送的改期不能随本次操作发布。
     const paths=data.announcement?['site-config.json']:['posts/'+filename,'images'];
     await git(['add','--',...paths]);

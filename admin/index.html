@@ -138,7 +138,19 @@
       if(data.mode==='scheduled')data.date=scheduledISO(data.date,$('zone').value);
       return data
     }
-    async function savePost(){const result=await api('/api/post',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(saveData())});currentFilename=result.filename;await loadPosts();return result}
+    async function savePost(){
+      const data=saveData();
+      const support=await api('/api/scheduling').catch(()=>null);
+      if(support?.version!==1)throw new Error('后台未就绪或版本过旧，已停止保存和推送。请重启 npm run admin 后重试。');
+      const {filename}=await api('/api/post',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+      const saved=await api('/api/post?filename='+encodeURIComponent(filename));
+      const mode=saved.draft?'draft':saved.scheduled?'scheduled':'now';
+      if(mode!==data.mode || (mode==='scheduled' && saved.date!==data.date))
+        throw new Error('文章保存后的发布方式或时间不一致，已停止推送。');
+      currentFilename=filename;
+      await loadPosts();
+      return {filename,mode,date:data.date}
+    }
     async function loadAnnouncement(){const data=await api('/api/announcement');$('announcementEnabled').checked=data.enabled;$('announcementTitle').value=data.title||'网站公告';$('announcementContent').value=data.content||''}
     async function saveAnnouncement(){return api('/api/announcement',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:$('announcementEnabled').checked,title:$('announcementTitle').value,content:$('announcementContent').value})})}
     function announcementStatus(message,error=false){$('announcementStatus').textContent=message;$('announcementStatus').style.color=error?'#b91c1c':'#475569'}
@@ -210,7 +222,7 @@
     }
     $('imageFile').onchange=async()=>{const file=$('imageFile').files[0];if(!file)return;try{status('正在压缩并保存图片……');const optimized=await optimizeImage(file);const result=await api('/api/image',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(optimized)});$('body').focus();document.execCommand('insertHTML',false,`<img src="${result.path}" alt="${file.name}" loading="lazy" decoding="async"><p><br></p>`);status('图片已压缩、保存并插入正文，尚未发布。')}catch(error){status(error.message,true)}finally{$('imageFile').value=''}};
     $('preview').onclick=()=>{const data=articleData(),win=window.open('','_blank');if(!win)return status('浏览器阻止了预览窗口，请允许弹窗。',true);win.document.write(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>预览：${data.title}</title><style>body{font-family:Arial,sans-serif;max-width:800px;margin:40px auto;padding:20px;line-height:1.7}.meta{color:#64748b;border-bottom:1px solid #ddd;padding-bottom:12px;margin-bottom:22px}img{max-width:100%;height:auto}</style></head><body><h1>${data.title||'无标题'}</h1><div class="meta">${data.author} · ${data.date} · ${data.source}</div><article>${data.body}</article></body></html>`);win.document.close()};
-    $('publish').onclick=async()=>{const message=prompt('Commit 信息',$('publish').textContent);if(!message)return;try{status('正在保存并发布……');const {filename}=await savePost();const result=await api('/api/publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,filename})});status($('mode').value==='now'?result.message:'已推送：'+$('mode').selectedOptions[0].textContent+' '+$('date').value+' '+($('mode').value==='scheduled'?$('zone').selectedOptions[0].textContent:''))}catch(error){status(error.message,true)}};
+    $('publish').onclick=async()=>{const message=prompt('Commit 信息',$('publish').textContent);if(!message)return;try{status('正在保存并发布……');const plan=await savePost();const result=await api('/api/publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,...plan})});status($('mode').value==='now'?result.message:'已推送：'+$('mode').selectedOptions[0].textContent+' '+$('date').value+' '+($('mode').value==='scheduled'?$('zone').selectedOptions[0].textContent:''))}catch(error){status(error.message,true)}};
     $('delete').onclick=async()=>{if(!currentFilename)return status('请先选择一篇已有文章。',true);if(!confirm('确定删除这篇文章并推送到 GitHub？图片不会自动删除。'))return;const message=prompt('Commit 信息','删除文章');if(!message)return;try{status('正在删除并发布……');const result=await api('/api/post?filename='+encodeURIComponent(currentFilename),{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({message})});resetEditor();await loadPosts();status(result.message)}catch(error){status(error.message,true)}};
     resetEditor();loadPosts().catch(error=>status(error.message,true));
   </script>
